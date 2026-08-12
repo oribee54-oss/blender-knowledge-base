@@ -1,0 +1,66 @@
+name: Check Blender updates
+
+on:
+  schedule:
+    - cron: '0 8 * * 1'   # 8:00 UTC thứ Hai hàng tuần
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Check for new Blender versions
+        id: check
+        shell: python
+        run: |
+          import os, re, urllib.request
+
+          # Cac ban da bao phu trong SQL
+          sql = open("blender_knowledge.sql", encoding="utf-8").read()
+          covered = set(re.findall(r"INSERT INTO versions[^;]+;", sql, re.S) and
+                        re.findall(r"\('(\d+\.\d+)'", re.search(r"INSERT INTO versions[^;]+;", sql, re.S).group(0)))
+
+          # Cac ban tren blender.org
+          req = urllib.request.Request(
+              "https://www.blender.org/download/releases/",
+              headers={"User-Agent": "Mozilla/5.0 (BlenderKB-CI)"})
+          html = urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "replace")
+          online = {f"{a}.{b}" for a, b in re.findall(r"/download/releases/(\d+)-(\d+)/", html)}
+          online = {v for v in online if tuple(map(int, v.split("."))) >= (5, 0)}
+
+          new = sorted(online - covered, key=lambda v: tuple(map(int, v.split("."))))
+          print("covered:", sorted(covered), "| new:", new)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"new_versions={','.join(new)}\n")
+
+      - name: Create issue for new versions
+        if: steps.check.outputs.new_versions != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW: ${{ steps.check.outputs.new_versions }}
+        run: |
+          for v in $(echo "$NEW" | tr ',' ' '); do
+            title="Blender $v released - update knowledge base"
+            exists=$(gh issue list --search "\"$title\" in:title" --json number --jq length)
+            if [ "$exists" = "0" ]; then
+              gh issue create --title "$title" --body "Blender **$v** đã phát hành: https://www.blender.org/download/releases/${v/./-}/
+
+Cách cập nhật knowledge base:
+1. Mở Claude Code trong repo này
+2. Nói: \"cập nhật knowledge base theo Blender $v\"
+3. Claude sẽ đọc release notes, thêm entry song ngữ vào \`blender_knowledge.sql\` và cập nhật bảng \`versions\`
+4. Commit + push - site sẽ tự build lại"
+            else
+              echo "Issue for $v already exists"
+            fi
+          done

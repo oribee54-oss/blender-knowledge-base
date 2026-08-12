@@ -1,0 +1,4 @@
+# File sinh ra khi chạy local - không cần đưa lên repo
+blender_knowledge.db
+__pycache__/
+*.pyc
